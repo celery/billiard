@@ -268,12 +268,17 @@ class Worker:
         return obj
 
     def __reduce__(self):
+        # The child reports these fds back to the parent in ACK and READY to
+        # say which worker it is, so they must be the parent's numbers. A
+        # forkserver child receives its pipes over a socket and can see them
+        # under different numbers, so send the parent's along
+        # (celery/celery#11096).
         return self.__class__, (
             self.inq, self.outq, self.synq, self.initializer,
             self.initargs, self.maxtasks, self._shutdown, self.on_exit,
             self.sigprotection, self.wrap_exception, self.max_memory_per_child,
             self.on_ready_counter
-        )
+        ), {'inqW_fd': self.inqW_fd, 'synqW_fd': self.synqW_fd}
 
     def __call__(self):
         _exit = sys.exit

@@ -389,6 +389,37 @@ class test_pool:
                 pool.join()
                 pool.terminate()
 
+    def test_workers_report_the_parents_fds(self, monkeypatch):
+        # Celery finds the worker that sent an ACK or a READY by these fds.
+        for ctx in ('spawn', 'fork', 'forkserver'):
+            if ctx not in billiard.get_all_start_methods():
+                continue
+            synq = get_context(ctx).SimpleQueue()
+            reported_inqW_fds, reported_synqW_fds = set(), set()
+
+            def on_job_ready(self, job, i, obj, inqW_fd):
+                reported_inqW_fds.add(inqW_fd)
+
+            def send_ack(self, response, pid, job, synqW_fd):
+                reported_synqW_fds.add(synqW_fd)
+                synq._writer.send((response, None))
+
+            monkeypatch.setattr(
+                billiard.pool.Pool, 'get_process_queues',
+                lambda self: (self._inqueue, self._outqueue, synq))
+            monkeypatch.setattr(billiard.pool.Pool, 'on_job_ready',
+                                on_job_ready)
+            monkeypatch.setattr(billiard.pool.Pool, 'send_ack', send_ack)
+            pool = billiard.pool.Pool(processes=1, synack=True,
+                                      context=get_context(ctx))
+            try:
+                pool.apply_async(simple_task, (1,)).get(timeout=10)
+                assert reported_inqW_fds == {pool._inqueue._writer.fileno()}
+                assert reported_synqW_fds == {synq._writer.fileno()}
+            finally:
+                pool.terminate()
+                pool.join()
+
     def test_on_ready_counter_credits_worker_that_ran_the_task(self):
         ctx = get_context()
         counters = {101: ctx.Value('i'), 102: ctx.Value('i')}
