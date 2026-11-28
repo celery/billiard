@@ -22,6 +22,7 @@ import time
 import warnings
 
 from collections import deque
+from contextlib import nullcontext
 from functools import partial
 
 from . import cpu_count, get_context
@@ -1092,6 +1093,10 @@ class Pool:
             raise ValueError("maxtasksperchild must be a positive int or None")
 
         self._ctx = context or get_context()
+        self._forkserver = None
+        if allow_restart and self._ctx.get_start_method() == 'forkserver':
+            from .forkserver import _forkserver
+            self._forkserver = _forkserver
         self.synack = synack
         self._setup_queues()
         self._taskqueue = Queue()
@@ -1256,9 +1261,12 @@ class Pool:
         w.name = w.name.replace('Process', 'PoolWorker')
         w.daemon = True
         w.index = i
-        w.start()
-        self._poolctrl[w.pid] = sentinel
-        self._on_ready_counters[w.pid] = on_ready_counter
+        # Register an in-flight worker before restart can take its snapshot.
+        lock = self._forkserver._lock if self._forkserver else nullcontext()
+        with lock:
+            w.start()
+            self._poolctrl[w.pid] = sentinel
+            self._on_ready_counters[w.pid] = on_ready_counter
         if self.on_process_up:
             self.on_process_up(w)
         return w
@@ -1308,8 +1316,8 @@ class Pool:
                     )
                 self.process_flush_queues(worker)
                 del self._pool[i]
-                del self._poolctrl[worker.pid]
-                del self._on_ready_counters[worker.pid]
+                self._poolctrl.pop(worker.pid, None)
+                self._on_ready_counters.pop(worker.pid, None)
                 self._result_handler.on_worker_exit(worker.pid)
         if cleaned:
             all_pids = [w.pid for w in self._pool]
@@ -1734,7 +1742,13 @@ class Pool:
         debug('pool join complete')
 
     def restart(self):
-        for e in self._poolctrl.values():
+        if self._forkserver is not None:
+            with self._forkserver._lock:
+                self._forkserver.restart()
+                events = tuple(self._poolctrl.values())
+        else:
+            events = self._poolctrl.values()
+        for e in events:
             e.set()
 
     @staticmethod
