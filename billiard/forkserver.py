@@ -7,6 +7,8 @@ import struct
 import sys
 import threading
 
+from contextlib import suppress
+
 from . import connection
 from . import process
 from . import reduction
@@ -38,7 +40,7 @@ class ForkServer:
         self._forkserver_alive_fd = None
         self._forkserver_pid = None
         self._inherited_fds = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._preload_modules = ['__main__']
 
     def set_forkserver_preload(self, modules_names):
@@ -63,26 +65,29 @@ class ForkServer:
         The calling process should write to data_w the pickled preparation and
         process data.
         '''
-        self.ensure_running()
         if len(fds) + 4 >= MAXFDS_TO_SEND:
             raise ValueError('too many fds')
-        with socket.socket(socket.AF_UNIX) as client:
-            client.connect(self._forkserver_address)
-            parent_r, child_w = os.pipe()
-            child_r, parent_w = os.pipe()
-            allfds = [child_r, child_w, self._forkserver_alive_fd,
-                      semaphore_tracker.getfd()]
-            allfds += fds
-            try:
-                reduction.sendfds(client, allfds)
-                return parent_r, parent_w
-            except:
-                os.close(parent_r)
-                os.close(parent_w)
-                raise
-            finally:
-                os.close(child_r)
-                os.close(child_w)
+        # A restart must not close the alive pipe before the request has
+        # passed a copy of it to the server.
+        with self._lock:
+            self.ensure_running()
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(self._forkserver_address)
+                parent_r, child_w = os.pipe()
+                child_r, parent_w = os.pipe()
+                allfds = [child_r, child_w, self._forkserver_alive_fd,
+                          semaphore_tracker.getfd()]
+                allfds += fds
+                try:
+                    reduction.sendfds(client, allfds)
+                    return parent_r, parent_w
+                except:
+                    os.close(parent_r)
+                    os.close(parent_w)
+                    raise
+                finally:
+                    os.close(child_r)
+                    os.close(child_w)
 
     def ensure_running(self):
         '''Make sure that a fork server is running.
@@ -98,7 +103,7 @@ class ForkServer:
                 if not self._is_forkserver_dead():
                     return
                 # dead, launch it again
-                self._discard_dead_forkserver()
+                self._discard_forkserver()
 
             cmd = ('from billiard.forkserver import main; ' +
                    'main(%d, %d, %r, **%r)')
@@ -138,6 +143,33 @@ class ForkServer:
                 self._forkserver_alive_fd = alive_w
                 self._forkserver_pid = pid
 
+    def restart(self):
+        """Start a new server and let the previous one drain its workers."""
+        with self._lock:
+            if self._forkserver_alive_fd is not None:
+                pid = self._forkserver_pid
+                address = self._forkserver_address
+                # Killing the server could kill its workers on Linux.
+                # Their copies of the alive pipe keep it running until they exit.
+                self._discard_forkserver()
+                if pid is not None:
+                    threading.Thread(
+                        target=self._reap_retired_forkserver,
+                        args=(pid, address),
+                        daemon=True,
+                    ).start()
+            self.ensure_running()
+
+    @staticmethod
+    def _reap_retired_forkserver(pid, address):
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            # A forked copy may have inherited the PID of someone else's server.
+            return
+        with suppress(FileNotFoundError):
+            os.unlink(address)
+
     def _is_forkserver_dead(self):
         # waitpid() only works on a process's own children, so only the
         # process that started the fork server can check on it. Any other
@@ -150,7 +182,7 @@ class ForkServer:
             return False
         return bool(pid)
 
-    def _discard_dead_forkserver(self):
+    def _discard_forkserver(self):
         os.close(self._forkserver_alive_fd)
         # Set to None so that later calls know no fork server is alive
         # and start one.
