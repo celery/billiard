@@ -2,7 +2,7 @@ import os
 import signal
 import sys
 import time
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -490,6 +490,20 @@ class test_pool:
         finally:
             pool.terminate()
             pool.join()
+
+    def test_worker_that_failed_to_start_is_replaced(self):
+        pool = billiard.pool.Pool(processes=0, threads=False)
+        try:
+            pool.grow(1)
+            with patch('billiard.process.BaseProcess.start',
+                       side_effect=OSError('cannot start')):
+                with pytest.raises(OSError, match='cannot start'):
+                    pool.maintain_pool()
+
+            pool.maintain_pool()
+            assert [worker.is_alive() for worker in pool._pool] == [True]
+        finally:
+            pool.terminate()
 
     def test_rejects_non_positive_maxtasksperchild(self):
         # Worker only asserted this, so it failed with a bare AssertionError,

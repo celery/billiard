@@ -1308,8 +1308,8 @@ class Pool:
                     )
                 self.process_flush_queues(worker)
                 del self._pool[i]
-                del self._poolctrl[worker.pid]
-                del self._on_ready_counters[worker.pid]
+                self._poolctrl.pop(worker.pid, None)
+                self._on_ready_counters.pop(worker.pid, None)
                 self._result_handler.on_worker_exit(worker.pid)
         if cleaned:
             all_pids = [w.pid for w in self._pool]

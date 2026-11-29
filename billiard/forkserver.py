@@ -36,6 +36,7 @@ class ForkServer:
     def __init__(self):
         self._forkserver_address = None
         self._forkserver_alive_fd = None
+        self._forkserver_pid = None
         self._inherited_fds = None
         self._lock = threading.Lock()
         self._preload_modules = ['__main__']
@@ -93,7 +94,11 @@ class ForkServer:
         with self._lock:
             semaphore_tracker.ensure_running()
             if self._forkserver_alive_fd is not None:
-                return
+                # forkserver was launched before, is it still running?
+                if not self._is_forkserver_dead():
+                    return
+                # dead, launch it again
+                self._discard_dead_forkserver()
 
             cmd = ('from billiard.forkserver import main; ' +
                    'main(%d, %d, %r, **%r)')
@@ -123,7 +128,7 @@ class ForkServer:
                     exe = spawn.get_executable()
                     args = [exe] + util._args_from_interpreter_flags()
                     args += ['-c', cmd]
-                    spawnv_passfds(exe, args, fds_to_pass)
+                    pid = spawnv_passfds(exe, args, fds_to_pass)
                 except:
                     os.close(alive_w)
                     raise
@@ -131,6 +136,27 @@ class ForkServer:
                     os.close(alive_r)
                 self._forkserver_address = address
                 self._forkserver_alive_fd = alive_w
+                self._forkserver_pid = pid
+
+    def _is_forkserver_dead(self):
+        # waitpid() only works on a process's own children, so only the
+        # process that started the fork server can check on it. Any other
+        # process assumes the server is still alive.
+        if self._forkserver_pid is None:
+            return False
+        try:
+            pid, _ = os.waitpid(self._forkserver_pid, os.WNOHANG)
+        except ChildProcessError:
+            return False
+        return bool(pid)
+
+    def _discard_dead_forkserver(self):
+        os.close(self._forkserver_alive_fd)
+        # Set to None so that later calls know no fork server is alive
+        # and start one.
+        self._forkserver_address = None
+        self._forkserver_alive_fd = None
+        self._forkserver_pid = None
 
 #
 #
