@@ -1,3 +1,5 @@
+from threading import Event, Thread
+
 import pytest
 
 from billiard import JoinableQueue, Queue
@@ -34,3 +36,32 @@ class test_closed_queue:
             q.join_thread()
         q.close()
         q.join_thread()
+
+
+class test_queue_pickling_errors:
+
+    @pytest.mark.parametrize('queue_type', [Queue, JoinableQueue])
+    def test_failed_pickling_releases_capacity_and_feeder_recovers(self, queue_type):
+        class Unpicklable:
+            def __reduce__(self):
+                raise TypeError('cannot pickle this item')
+
+        queue = queue_type(1)
+        try:
+            queue.put(Unpicklable())
+            queue.put('next item', timeout=5)
+            assert queue.get(timeout=5) == 'next item'
+
+            if queue_type is JoinableQueue:
+                queue.task_done()
+                finished = Event()
+
+                def join():
+                    queue.join()
+                    finished.set()
+
+                Thread(target=join, daemon=True).start()
+                assert finished.wait(5)
+        finally:
+            queue.close()
+            queue.join_thread()
