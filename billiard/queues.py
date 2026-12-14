@@ -18,6 +18,7 @@ from . import connection
 from . import context
 
 from .compat import get_errno
+from functools import partial
 from time import monotonic
 from queue import Empty, Full
 from .util import (
@@ -163,7 +164,7 @@ class Queue:
         except AttributeError:
             pass
 
-    def _start_thread(self):
+    def _start_thread(self, on_drop=None):
         debug('Queue._start_thread()')
 
         # Start thread which transfers data from buffer to pipe
@@ -171,7 +172,8 @@ class Queue:
         self._thread = threading.Thread(
             target=Queue._feed,
             args=(self._buffer, self._notempty, self._send_bytes,
-                  self._wlock, self._writer.close, self._ignore_epipe),
+                  self._wlock, self._writer.close, self._ignore_epipe,
+                  self._sem, on_drop),
             name='QueueFeederThread'
         )
         self._thread.daemon = True
@@ -219,7 +221,8 @@ class Queue:
             notempty.notify()
 
     @staticmethod
-    def _feed(buffer, notempty, send_bytes, writelock, close, ignore_epipe):
+    def _feed(buffer, notempty, send_bytes, writelock, close, ignore_epipe,
+              queue_sem, on_drop):
         debug('starting thread to feed data to pipe')
 
         nacquire = notempty.acquire
@@ -250,7 +253,14 @@ class Queue:
                             return
 
                         # serialize the data before acquiring the lock
-                        obj = ForkingPickler.dumps(obj)
+                        try:
+                            obj = ForkingPickler.dumps(obj)
+                        except Exception as exc:
+                            if on_drop is not None:
+                                on_drop()
+                            queue_sem.release()
+                            Queue._log_feeder_error(exc)
+                            continue
                         if wacquire is None:
                             send_bytes(obj)
                         else:
@@ -264,20 +274,21 @@ class Queue:
         except Exception as exc:
             if ignore_epipe and get_errno(exc) == errno.EPIPE:
                 return
-            # Since this runs in a daemon thread the resources it uses
-            # may be become unusable while the process is cleaning up.
-            # We ignore errors which happen after the process has
-            # started to cleanup.
-            try:
-                if is_exiting():
-                    info('error in queue thread: %r', exc, exc_info=True)
-                else:
-                    if not error('error in queue thread: %r', exc,
-                                 exc_info=True):
-                        import traceback
-                        traceback.print_exc()
-            except Exception:
-                pass
+            Queue._log_feeder_error(exc)
+
+    @staticmethod
+    def _log_feeder_error(exc):
+        # Daemon threads can lose access to logging during process cleanup.
+        try:
+            if is_exiting():
+                info('error in queue thread: %r', exc, exc_info=True)
+            else:
+                if not error('error in queue thread: %r', exc, exc_info=True):
+                    import traceback
+                    traceback.print_exc()
+        except Exception:
+            pass
+
 
 _sentinel = object()
 
@@ -321,12 +332,21 @@ class JoinableQueue(Queue):
                 self._unfinished_tasks.release()
                 self._notempty.notify()
 
-    def task_done(self):
-        with self._cond:
-            if not self._unfinished_tasks.acquire(False):
+    def _start_thread(self):
+        # Pass the shared counters without keeping this queue alive in the feeder.
+        on_drop = partial(self._finish_task, self._unfinished_tasks, self._cond)
+        super()._start_thread(on_drop=on_drop)
+
+    @staticmethod
+    def _finish_task(unfinished_tasks, condition):
+        with condition:
+            if not unfinished_tasks.acquire(False):
                 raise ValueError('task_done() called too many times')
-            if self._unfinished_tasks._semlock._is_zero():
-                self._cond.notify_all()
+            if unfinished_tasks._semlock._is_zero():
+                condition.notify_all()
+
+    def task_done(self):
+        self._finish_task(self._unfinished_tasks, self._cond)
 
     def join(self):
         with self._cond:
