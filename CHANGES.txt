@@ -1,3 +1,10 @@
+Unreleased
+----------
+- Reject non-positive chunksize in Pool.map(), Pool.starmap() and their
+  asynchronous variants instead of returning lists of None without running
+  the work.
+
+
 4.3.2 - 2026-11-02
 ------------------
 - Fix flaky timeout and context availability in test_on_ready_counter_is_synchronized.

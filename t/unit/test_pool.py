@@ -102,6 +102,21 @@ class test_pool:
         assert sorted(result) == [2, 4, 6]
         assert not pool._cache
 
+    @pytest.mark.parametrize('mapper', [billiard.pool.mapstar,
+                                        billiard.pool.starmapstar])
+    @pytest.mark.parametrize('chunksize', [0, -1])
+    def test_map_rejects_nonpositive_chunksize(self, mapper, chunksize):
+        pool = Mock(_state=billiard.pool.RUN, _cache={})
+        items = iter([1, 2])
+
+        with pytest.raises(ValueError, match=r'Chunksize must be 1\+'):
+            billiard.pool.Pool._map_async(
+                pool, simple_task, items, mapper, chunksize=chunksize,
+            )
+
+        assert list(items) == [1, 2]
+        pool._taskqueue.put.assert_not_called()
+
     def test_memory_error_from_callback_propagates(self):
         def callback(value):
             raise MemoryError(value)
