@@ -1667,6 +1667,10 @@ class Pool:
         '''
         if self._state != RUN:
             return
+        if chunksize is not None and chunksize < 1:
+            raise ValueError(
+                'Chunksize must be 1+, not {0:n}'.format(chunksize),
+            )
         if not hasattr(iterable, '__len__'):
             iterable = list(iterable)
 
