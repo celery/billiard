@@ -1623,6 +1623,63 @@ with the :class:`Pool` class.
       process spawned to replace the old one. The *maxtasksperchild*
       argument to the :class:`Pool` exposes this ability to the end user.
 
+   Billiard also accepts the following options when creating a pool with
+   ``billiard.Pool``.
+
+   **Time limits**
+
+   * *soft_timeout* and *timeout* set the default soft and hard time limits
+     in seconds.  The clock starts when a worker accepts the job.  On systems
+     with ``SIGUSR1``, the soft limit raises
+     ``billiard.exceptions.SoftTimeLimitExceeded`` in the worker, giving the
+     task a chance to clean up.  At the hard limit the pool reports
+     ``billiard.exceptions.TimeLimitExceeded`` and terminates the worker.
+   * *lost_worker_timeout* is the time in seconds to wait for a result after
+     a worker exits unexpectedly.  A result may still be in the queue.
+     After this interval (10 seconds by default) the pool reports
+     ``billiard.exceptions.WorkerLostError`` for the missing result.
+
+   For example, the following pool gives each job 30 seconds to run.  The
+   caller waits up to one second for the result::
+
+      from billiard import Pool
+
+      if __name__ == '__main__':
+          with Pool(processes=2, timeout=30) as pool:
+              result = pool.apply_async(sum, ([1, 2, 3],))
+              print(result.get(timeout=1))
+
+   The timeout passed to ``get()`` limits only that call.  If it expires,
+   the caller can wait on the same result again.  To override the pool's
+   time limits for one job, pass *soft_timeout* or *timeout* to
+   ``apply_async()``.  Replacing a worker does not resubmit its job.
+
+   **Worker management**
+
+   * *max_restarts* limits the number of worker restarts in a period of
+     *max_restart_freq* seconds (one second by default).  This guards
+     against repeatedly starting workers that fail during initialization.
+   * *allow_restart* creates an event for each worker so that ``restart()``
+     can signal the workers to exit and be replaced.
+   * *on_process_up* and *on_process_down* are called in the parent with
+     the worker process object when a worker starts or is removed.
+   * *on_timeout_set* is called with the result object, soft limit and hard
+     limit when a job is accepted.  *on_timeout_cancel* takes the result
+     object when cancelling its timer.
+   * *threads* controls the pool's management threads.  Set it to false
+     when an external event loop handles pool events.
+   * *putlocks* makes ``apply_async()`` wait for a free slot before submitting
+     a job.  *semaphore* supplies the lock used for this purpose.  By default
+     the pool creates a semaphore sized to the number of workers.
+
+   The ``billiard.pool.Pool`` class also accepts *context* to select the
+   multiprocessing context, *max_memory_per_child* to recycle a worker
+   after a task if its resident memory exceeds the limit in KiB, and
+   *on_process_exit* to call a function in the exiting worker with its PID
+   and exit code.  Set *enable_timeouts* to enable timeout handling when
+   only individual jobs specify time limits.  *synack* enables the
+   acknowledgement hook for subclasses that implement ``send_ack()``.
+
    .. method:: apply(func[, args[, kwds]])
 
       Call *func* with arguments *args* and keyword arguments *kwds*.  It blocks
