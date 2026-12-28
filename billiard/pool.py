@@ -1731,6 +1731,18 @@ class Pool:
             debug('joining worker %s/%s (%r)', i + 1, len(self._pool), p)
             if p._popen is not None:  # process started?
                 p.join()
+        if (self.threads and not self._cache
+                and not self._result_handler.is_alive()
+                and self._terminate.still_active()):
+            # Every job is done and terminate() was not called.  The
+            # registered finalizer refers to the pool and would keep it, its
+            # pipes and its semaphores alive until the process exits.
+            self._terminate.cancel()
+            if self._timeout_handler is not None:
+                self._timeout_handler.terminate()
+            for queue in (self._inqueue, self._outqueue):
+                if hasattr(queue, 'close'):
+                    queue.close()
         debug('pool join complete')
 
     def restart(self):
