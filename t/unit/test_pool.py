@@ -1,7 +1,9 @@
+import gc
 import os
 import signal
 import sys
 import time
+import weakref
 from unittest.mock import Mock
 
 import pytest
@@ -490,6 +492,28 @@ class test_pool:
         finally:
             pool.terminate()
             pool.join()
+
+    def test_close_and_join_release_the_pool(self):
+        pool = billiard.pool.Pool(processes=1, timeout=60)
+        assert pool.apply(simple_task, (21,)) == 42
+        conns = [conn for queue in (pool._inqueue, pool._outqueue)
+                 for conn in (queue._reader, queue._writer)]
+        timeout_handler = pool._timeout_handler
+        pool.close()
+        pool.join()
+
+        assert all(conn.closed for conn in conns)
+        timeout_handler.join(10)
+        assert not timeout_handler.is_alive()
+
+        # Both stay harmless afterwards.
+        pool.join()
+        pool.terminate()
+
+        pool_ref = weakref.ref(pool)
+        del pool
+        gc.collect()
+        assert pool_ref() is None
 
     def test_rejects_non_positive_maxtasksperchild(self):
         # Worker only asserted this, so it failed with a bare AssertionError,
